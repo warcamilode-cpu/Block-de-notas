@@ -1,0 +1,10 @@
+.env
+notas/
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.db
+.DS_Store
+node_modules/

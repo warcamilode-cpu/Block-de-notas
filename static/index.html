@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gestor de Notas</title>
+  <link rel="stylesheet" href="/static/estilo.css?v=3">
+  <script src="/static/lib/mermaid.min.js"></script>
+  <script src="/static/lib/marked.min.js"></script>
+</head>
+<body>
+
+  <!-- LOGIN -->
+  <div id="pagina-login">
+    <div class="login-card">
+      <h1>&#128221; Gestor de Notas</h1>
+      <p class="subtitulo">Acceso personal</p>
+      <form id="form-login" autocomplete="on">
+        <input type="text"     id="input-usuario"   placeholder="Usuario"    autocomplete="username"         required>
+        <input type="password" id="input-contrasena" placeholder="Contraseña" autocomplete="current-password" required>
+        <button type="submit" class="btn-login">Entrar</button>
+        <p id="error-login" class="error-msg hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- APP -->
+  <div id="app" class="hidden">
+
+    <!-- SIDEBAR -->
+    <aside id="sidebar">
+      <div class="sidebar-cabecera">
+        <button id="btn-toggle-sidebar" title="Ocultar panel">&#10094;</button>
+        <h2>Notas</h2>
+        <button class="btn-nueva-nota" id="btn-nueva-nota" title="Nueva nota">+</button>
+      </div>
+
+      <!-- Búsqueda full-text -->
+      <div class="sidebar-buscar">
+        <input type="text" id="input-buscar" placeholder="&#128269; Buscar en notas…">
+      </div>
+
+      <!-- Filtros área / tag -->
+      <div id="sidebar-filtros" class="sidebar-filtros hidden">
+        <div class="filtros-row">
+          <select id="filtro-area" title="Filtrar por área">
+            <option value="">Todas las áreas</option>
+          </select>
+          <button id="btn-limpiar-filtros" class="btn-limpiar-filtros" title="Limpiar filtros">✕</button>
+        </div>
+        <div id="filtro-tags" class="filtro-tags-lista"></div>
+      </div>
+
+      <div id="lista-notas"></div>
+
+      <div class="sidebar-footer">
+        <button id="btn-toggle-filtros" class="btn-filtros">&#127989; Filtros</button>
+        <button class="btn-logout" id="btn-logout">Salir</button>
+      </div>
+    </aside>
+
+    <!-- ÁREA PRINCIPAL -->
+    <main id="area-principal">
+
+      <div id="placeholder-editor">
+        <div class="placeholder-icono">&#128196;</div>
+        <p class="placeholder-texto">Selecciona o crea una nota para comenzar</p>
+      </div>
+
+      <div id="editor-nota" class="hidden" style="display:flex;flex-direction:column;height:100%;">
+
+        <!-- Cabecera: título + acciones -->
+        <div id="cabecera-nota">
+          <input type="text" id="titulo-nota" placeholder="Título de la nota" spellcheck="false">
+          <div class="acciones-nota">
+            <button class="btn-accion" id="btn-exportar-md"   title="Exportar como Markdown">&#8681; .md</button>
+            <button class="btn-accion" id="btn-exportar-json" title="Exportar como JSON">&#8681; .json</button>
+            <button class="btn-accion" id="btn-historial"     title="Historial de versiones">&#128336; Historial</button>
+            <button class="btn-accion btn-peligro" id="btn-eliminar-nota" title="Eliminar nota">&#128465;</button>
+          </div>
+        </div>
+
+        <!-- Metadatos: área + tags -->
+        <div id="barra-meta">
+          <select id="selector-area" title="Área">
+            <option value="">Sin área</option>
+            <option value="SoiTTech">SoiTTech</option>
+            <option value="U. Libre">U. Libre</option>
+            <option value="Derecho">Derecho</option>
+            <option value="Python">Python</option>
+            <option value="Homelab">Homelab</option>
+            <option value="Personal">Personal</option>
+          </select>
+          <div id="contenedor-tags" class="contenedor-tags">
+            <div id="chips-tags"></div>
+            <input type="text" id="input-tag" placeholder="+ etiqueta" title="Escribe y presiona Enter">
+          </div>
+        </div>
+
+        <!-- Barra de pestañas -->
+        <div id="barra-pestanas">
+          <div id="lista-pestanas" style="display:flex;align-items:stretch;gap:2px;"></div>
+          <button class="btn-nueva-pestana" id="btn-nueva-pestana" title="Añadir pestaña">+</button>
+        </div>
+
+        <!-- Barra de herramientas (solo para Nota libre) -->
+        <div id="barra-herramientas" class="hidden"></div>
+
+        <!-- Contenido de la pestaña -->
+        <div id="contenido-pestana"></div>
+
+      </div>
+    </main>
+
+    <!-- BOTONES FLOTANTES -->
+    <div id="btns-flotantes">
+      <button id="btn-agente"    title="Agente IA (Claude)">&#129302;</button>
+      <button id="btn-asistente" title="Asistente rápido (Gemini)">&#129504;</button>
+    </div>
+
+    <!-- PANEL ASISTENTE RÁPIDO (Gemini) -->
+    <div id="panel-asistente" class="panel-flotante hidden">
+      <div class="panel-ia-header">
+        <h3>&#129504; Asistente</h3>
+        <button class="btn-cerrar-panel" id="btn-cerrar-asistente">&#215;</button>
+      </div>
+      <div id="historial-ia"></div>
+      <div class="panel-ia-footer">
+        <textarea id="input-ia" placeholder="Consulta sobre el contenido activo… (Enter envía)"></textarea>
+        <div class="ia-botones">
+          <button class="btn-ia primario" id="btn-consultar">Consultar</button>
+          <button class="btn-ia" id="btn-corregir" title="Corregir ortografía del texto seleccionado o la pestaña completa">&#10003; Corregir</button>
+          <label class="toggle-autocomplete" title="Sugerencias inline mientras escribes (Tab para aceptar)">
+            <input type="checkbox" id="toggle-autocomplete"> Auto
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- PANEL AGENTE (Claude Tool Use) -->
+    <div id="panel-agente" class="panel-flotante panel-agente hidden">
+      <div class="panel-ia-header">
+        <h3>&#129302; Agente Claude</h3>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn-ia" id="btn-nueva-conv" title="Nueva conversación" style="padding:3px 8px;font-size:11px;">Nueva conv.</button>
+          <button class="btn-cerrar-panel" id="btn-cerrar-agente">&#215;</button>
+        </div>
+      </div>
+      <div id="historial-agente"></div>
+      <div class="panel-ia-footer">
+        <textarea id="input-agente" placeholder="Pídele al agente que busque, cree o edite notas… (Enter envía)"></textarea>
+        <div class="ia-botones">
+          <button class="btn-ia primario" id="btn-enviar-agente">Enviar</button>
+          <span id="estado-agente" class="estado-agente"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- INDICADOR DE GUARDADO -->
+    <div id="indicador-guardado" class="hidden">Guardado &#10003;</div>
+
+    <!-- TOASTS -->
+    <div id="zona-toasts"></div>
+
+    <!-- POPUP nueva pestaña -->
+    <div id="popup-nueva-pestana" class="hidden"></div>
+
+    <!-- MODAL HISTORIAL -->
+    <div id="modal-historial" class="hidden">
+      <div class="modal-overlay" id="overlay-historial">
+        <div class="modal-contenido">
+          <div class="modal-header">
+            <h3>&#128336; Historial de versiones</h3>
+            <button class="btn-cerrar-panel" id="btn-cerrar-historial">&#215;</button>
+          </div>
+          <div class="modal-body" id="cuerpo-historial"></div>
+          <div class="modal-footer">
+            <button class="btn-accion" id="btn-cerrar-historial-footer">Cerrar</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /app -->
+
+  <script>
+    // Cache-busting: carga editor.js con timestamp para forzar recarga siempre
+    const s = document.createElement('script');
+    s.type = 'module';
+    s.src  = '/static/editor.js?v=' + Date.now();
+    document.body.appendChild(s);
+  </script>
+</body>
+</html>
