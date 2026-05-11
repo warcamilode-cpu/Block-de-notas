@@ -30,6 +30,9 @@ let mensajes_agente = [];
 // Editor WYSIWYG (contenteditable) para pestañas tipo 'nota'
 let wysiwyg_editor = null;
 
+// Menú flotante de encabezados (portal en <body> para escapar overflow)
+let _wys_menu = null;
+
 // Mermaid y Marked vienen de <script> clásico → window.mermaid / window.marked
 let mermaid_ok = false;
 
@@ -470,6 +473,8 @@ function construir_layout(i) {
     cont.innerHTML = '';
 
     wysiwyg_editor = null;
+    // Limpiar menú flotante de encabezados si existe
+    if (_wys_menu) { _wys_menu.remove(); _wys_menu = null; }
 
     // ── Barra de herramientas (oculta por defecto; se muestra solo en nota) ──
     const barra_h = document.getElementById('barra-herramientas');
@@ -780,9 +785,9 @@ function aplicar_formato(action) {
 function crear_toolbar_wysiwyg() {
     const BTN_STYLE = 'display:inline-flex;align-items:center;justify-content:center;height:26px;min-width:26px;padding:0 6px;background:transparent;border:1px solid transparent;color:var(--text-dim);border-radius:4px;font-size:13px;cursor:pointer;white-space:nowrap;flex-shrink:0;font-family:inherit;transition:background .1s;';
     const tb = el('div', 'toolbar-formato');
-    tb.style.cssText = 'display:flex !important;flex-wrap:nowrap !important;flex-direction:row !important;align-items:center;gap:2px;padding:0 12px;height:38px;min-height:38px;background:var(--bg-panel);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto;overflow-y:hidden;width:100%;box-sizing:border-box;';
+    tb.style.cssText = 'display:flex !important;flex-wrap:nowrap !important;flex-direction:row !important;align-items:center;gap:2px;padding:0 12px;height:38px;min-height:38px;background:var(--bg-panel);border-bottom:1px solid var(--border);flex-shrink:0;width:100%;box-sizing:border-box;overflow:visible;';
 
-    // Dropdown de encabezados
+    // Dropdown de encabezados — portal en <body> para escapar overflow del toolbar
     const HEADINGS = [
         { tag: 'div', etiqueta: '¶',  nombre: 'Cuerpo',        peso: '400', size: '13px' },
         { tag: 'h1',  etiqueta: 'H1', nombre: 'Título',         peso: '800', size: '17px' },
@@ -792,27 +797,46 @@ function crear_toolbar_wysiwyg() {
         { tag: 'h5',  etiqueta: 'H5', nombre: 'Sección',        peso: '600', size: '12px' },
         { tag: 'h6',  etiqueta: 'H6', nombre: 'Subsección',     peso: '500', size: '12px' },
     ];
+
+    // El botón vive en el toolbar normalmente
     const ddWrap = el('div', 'toolbar-dropdown-wrap');
     ddWrap.style.cssText = 'position:relative;flex-shrink:0;display:inline-flex;';
     const ddBtn = el('button', 'toolbar-dropdown-btn');
     ddBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;background:var(--bg-surface);border:1px solid var(--border-light);color:var(--text);border-radius:4px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;';
     ddBtn.innerHTML = '<span id="wys-heading-label">¶</span><span class="dropdown-arrow">▾</span>';
     ddBtn.title = 'Formato de párrafo';
-    const ddMenu = el('div', 'toolbar-dropdown-menu hidden'); ddMenu.id = 'wys-heading-menu';
+
+    // El menú se monta en <body> con position:fixed para escapar overflow
+    if (_wys_menu) { _wys_menu.remove(); _wys_menu = null; }
+    const ddMenu = el('div', 'toolbar-dropdown-menu hidden');
+    ddMenu.style.cssText = 'position:fixed;z-index:9999;';
+    document.body.appendChild(ddMenu);
+    _wys_menu = ddMenu;
+
     HEADINGS.forEach(({ tag, etiqueta, nombre, peso, size }) => {
         const item = el('button', 'toolbar-dropdown-item');
         item.innerHTML = `<span class="di-tag" style="font-weight:${peso};font-size:${size}">${etiqueta}</span><span class="di-nombre">${nombre}</span>`;
         item.addEventListener('mousedown', e => {
             e.preventDefault();
             aplicar_formato_wysiwyg(tag === 'div' ? 'p' : tag);
-            document.getElementById('wys-heading-label').textContent = etiqueta;
+            const lbl = document.getElementById('wys-heading-label');
+            if (lbl) lbl.textContent = etiqueta;
             ddMenu.classList.add('hidden');
         });
         ddMenu.appendChild(item);
     });
-    ddBtn.addEventListener('mousedown', e => { e.preventDefault(); ddMenu.classList.toggle('hidden'); });
-    document.addEventListener('mousedown', e => { if (!ddWrap.contains(e.target)) ddMenu?.classList.add('hidden'); });
-    ddWrap.appendChild(ddBtn); ddWrap.appendChild(ddMenu); tb.appendChild(ddWrap);
+
+    // Abrir/cerrar: posicionar el menú justo debajo del botón
+    ddBtn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        if (!ddMenu.classList.contains('hidden')) { ddMenu.classList.add('hidden'); return; }
+        const r = ddBtn.getBoundingClientRect();
+        ddMenu.style.top  = (r.bottom + 4) + 'px';
+        ddMenu.style.left = r.left + 'px';
+        ddMenu.classList.remove('hidden');
+    });
+
+    ddWrap.appendChild(ddBtn); tb.appendChild(ddWrap);
 
     const sep1 = el('div', 'toolbar-sep'); sep1.style.cssText = 'width:1px;height:18px;background:var(--border-light);margin:0 5px;flex-shrink:0;opacity:.6;'; tb.appendChild(sep1);
 
@@ -1527,6 +1551,15 @@ function registrar_eventos() {
         const btn       = document.getElementById('btn-toggle-sidebar');
         btn.title = colapsado ? 'Mostrar notas' : 'Ocultar notas';
         // La rotación la maneja CSS con #sidebar.colapsado #btn-toggle-sidebar
+    });
+
+    // Cerrar menú flotante WYSIWYG al hacer clic fuera
+    document.addEventListener('mousedown', e => {
+        if (_wys_menu && !_wys_menu.classList.contains('hidden')) {
+            if (!_wys_menu.contains(e.target) && !e.target.closest('.toolbar-dropdown-btn')) {
+                _wys_menu.classList.add('hidden');
+            }
+        }
     });
 
     // Limpiar filtros
