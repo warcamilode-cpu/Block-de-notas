@@ -27,6 +27,9 @@ let tags_filtro_activo = null;
 // Estado agente
 let mensajes_agente = [];
 
+// Editor WYSIWYG (contenteditable) para pestañas tipo 'nota'
+let wysiwyg_editor = null;
+
 // Mermaid y Marked vienen de <script> clásico → window.mermaid / window.marked
 let mermaid_ok = false;
 
@@ -256,11 +259,8 @@ async function eliminar_nota_actual() {
 
 async function guardar_nota() {
     if (!nota_actual) return;
-    clearTimeout(timer_guardado); // cancelar timer pendiente
-    // Sincronizar contenido del editor activo antes de guardar
-    if (idx_pestana >= 0 && vista_editor) {
-        nota_actual.pestanas[idx_pestana].contenido = vista_editor.state.doc.toString();
-    }
+    clearTimeout(timer_guardado);
+    guardar_contenido_editor_activo();
     try {
         const upd = await api('PUT', `/notas/${nota_actual.id}`, {
             titulo: nota_actual.titulo,
@@ -284,7 +284,18 @@ async function guardar_nota() {
 
 function programar_guardado() {
     clearTimeout(timer_guardado);
-    timer_guardado = setTimeout(guardar_nota, 1500); // reducido a 1.5s
+    timer_guardado = setTimeout(guardar_nota, 1500);
+}
+
+// Sincroniza el contenido del editor activo (WYSIWYG o CodeMirror) al modelo
+function guardar_contenido_editor_activo() {
+    if (!nota_actual || idx_pestana < 0) return;
+    const p = nota_actual.pestanas[idx_pestana];
+    if (p.tipo === 'nota' && wysiwyg_editor) {
+        nota_actual.pestanas[idx_pestana].contenido = wysiwyg_editor.innerHTML;
+    } else if (vista_editor) {
+        nota_actual.pestanas[idx_pestana].contenido = vista_editor.state.doc.toString();
+    }
 }
 
 function mostrar_indicador_guardado() {
@@ -333,7 +344,10 @@ function exportar_markdown() {
             const lang = p.lenguaje || (p.tipo === 'diagrama' || p.tipo === 'sql' ? 'mermaid' : '');
             md += '```' + lang + '\n' + (p.contenido || '') + '\n```\n';
         } else {
-            md += (p.contenido || '') + '\n';
+            // Nota WYSIWYG: extraer texto plano del HTML
+            const tmp = document.createElement('div');
+            tmp.innerHTML = p.contenido || '';
+            md += (tmp.textContent || tmp.innerText || '') + '\n';
         }
     });
     descargar_texto(md, nota_actual.titulo + '.md', 'text/markdown');
@@ -425,10 +439,9 @@ function iniciar_rename_pestana(span) {
 }
 
 function activar_pestana(i) {
-    // Solo guardar si hay una pestaña previa diferente a la que vamos a activar
-    if (idx_pestana >= 0 && idx_pestana !== i && vista_editor && nota_actual?.pestanas[idx_pestana]) {
-        nota_actual.pestanas[idx_pestana].contenido = vista_editor.state.doc.toString();
-        guardar_nota(); // Guardar inmediatamente al cambiar de pestaña
+    if (idx_pestana >= 0 && idx_pestana !== i && nota_actual?.pestanas[idx_pestana]) {
+        guardar_contenido_editor_activo();
+        guardar_nota();
     }
     idx_pestana = i;
     renderizar_pestanas();
@@ -456,57 +469,109 @@ function construir_layout(i) {
     const p    = nota_actual.pestanas[i];
     cont.innerHTML = '';
 
-    const con_split   = p.tipo === 'diagrama' || p.tipo === 'sql' || p.tipo === 'nota';
-    const con_toolbar = p.tipo === 'codigo';
-    let mount;
+    wysiwyg_editor = null;
 
-    // Mostrar/ocultar barra de herramientas según el tipo de pestaña
+    // ── Barra de herramientas (oculta por defecto; se muestra solo en nota) ──
     const barra_h = document.getElementById('barra-herramientas');
+    barra_h.classList.add('hidden');
+    barra_h.style.cssText = '';
+    barra_h.innerHTML = '';
+
+    // ══════════════════════════════════════════════════════════════════
+    // NOTA LIBRE — editor WYSIWYG estilo Google Docs (contenteditable)
+    // ══════════════════════════════════════════════════════════════════
     if (p.tipo === 'nota') {
         barra_h.innerHTML = '';
         barra_h.style.cssText = 'display:block;width:100%;flex-shrink:0;';
-        barra_h.appendChild(crear_toolbar_formato());
+        barra_h.appendChild(crear_toolbar_wysiwyg());
         barra_h.classList.remove('hidden');
-    } else {
-        barra_h.classList.add('hidden');
-        barra_h.style.cssText = '';
-        barra_h.innerHTML = '';
+
+        const wrap = el('div', 'wysiwyg-wrap');
+        wysiwyg_editor = el('div', 'wysiwyg-editor');
+        wysiwyg_editor.contentEditable = 'true';
+        wysiwyg_editor.spellcheck = true;
+        wysiwyg_editor.setAttribute('data-placeholder', 'Escribe aquí…');
+
+        const contenido = p.contenido || '';
+        if (contenido.trim().startsWith('<')) {
+            wysiwyg_editor.innerHTML = contenido;
+        } else if (contenido.trim()) {
+            // Contenido Markdown heredado: convertir a HTML la primera vez
+            wysiwyg_editor.innerHTML = md_render(contenido);
+        } else {
+            wysiwyg_editor.innerHTML = '<p><br></p>';
+        }
+
+        wysiwyg_editor.addEventListener('input', () => {
+            if (nota_actual && idx_pestana >= 0) {
+                nota_actual.pestanas[idx_pestana].contenido = wysiwyg_editor.innerHTML;
+                programar_guardado();
+            }
+        });
+
+        wrap.appendChild(wysiwyg_editor);
+        cont.appendChild(wrap);
+        setTimeout(() => { if (wysiwyg_editor) wysiwyg_editor.focus(); }, 50);
+        bloqueando = false;
+        return;
     }
+
+    // ══════════════════════════════════════════════════════════════════
+    // Layouts con CodeMirror
+    // ══════════════════════════════════════════════════════════════════
+    const con_split   = p.tipo === 'diagrama' || p.tipo === 'sql';
+    const con_toolbar = p.tipo === 'codigo';
+    let mount;
 
     if (con_split) {
         const div    = el('div', 'vista-dividida', 'display:flex;width:100%;height:100%;min-height:0;flex:1;');
         const ped    = el('div', 'panel-editor', 'flex:1;min-width:160px;overflow:hidden;min-height:0;');
-        mount         = el('div', '', 'height:100%;min-height:0;flex:1;');
+        mount        = el('div', '', 'height:100%;min-height:0;flex:1;');
         const resizer = el('div', 'resizer');
-        const pprev   = el('div', 'panel-preview', 'flex:1;min-width:200px;min-height:100px;'); pprev.id = 'preview-mount';
-
-        if (p.tipo === 'nota') {
-            pprev.innerHTML = '<div class="markdown-preview" id="md-preview"><p style="color:var(--text-muted)">Vista previa Markdown…</p></div>';
-        } else {
-            pprev.innerHTML = '<p style="color:var(--text-muted);font-size:13px;padding:16px;">Escribe codigo Mermaid aqui para ver la vista previa…</p>';
-        }
-
+        const pprev  = el('div', 'panel-preview', 'flex:1;min-width:200px;min-height:100px;'); pprev.id = 'preview-mount';
+        pprev.innerHTML = '<p style="color:var(--text-muted);font-size:13px;padding:16px;">Escribe código Mermaid aquí para ver la vista previa…</p>';
         ped.appendChild(mount);
         div.appendChild(ped); div.appendChild(resizer); div.appendChild(pprev);
         cont.appendChild(div);
-
         hacer_resizable(resizer, ped, pprev);
 
     } else if (con_toolbar) {
-        const wrap = el('div', 'editor-wrapper', 'display:flex;flex-direction:column;width:100%;height:100%;');
-        const tb   = document.createElement('div'); tb.className = 'toolbar-codigo';
+        // ── Código + Terminal ─────────────────────────────────────────
+        const wrap = el('div', 'editor-wrapper', 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;');
+        const tb   = el('div', 'toolbar-codigo');
         tb.innerHTML = `<label>Lenguaje:</label>
             <select id="selector-lenguaje">
                 <option value="python"     ${p.lenguaje==='python'?'selected':''}>Python</option>
                 <option value="javascript" ${p.lenguaje==='javascript'?'selected':''}>JavaScript</option>
                 <option value="sql"        ${p.lenguaje==='sql'?'selected':''}>SQL</option>
-            </select>`;
-        mount = el('div', '', 'flex:1;overflow:hidden;');
-        wrap.appendChild(tb); wrap.appendChild(mount); cont.appendChild(wrap);
+            </select>
+            <button id="btn-ejecutar" class="btn-ejecutar" title="Ejecutar código (solo Python)">▶ Ejecutar</button>`;
+        mount = el('div', 'editor-code-area');
+        const h_resizer = el('div', 'resizer-h');
+        const terminal_panel = el('div', 'terminal-panel');
+        terminal_panel.innerHTML = `
+            <div class="terminal-header">
+                <span class="terminal-title">⬛ Terminal</span>
+                <span id="terminal-exitcode" class="terminal-exitcode"></span>
+                <button id="btn-limpiar-terminal" class="btn-limpiar-terminal" title="Limpiar">✕</button>
+            </div>
+            <pre class="terminal-contenido" id="terminal-contenido"><span class="terminal-hint">Presiona ▶ Ejecutar para correr el código…</span></pre>`;
+        wrap.appendChild(tb); wrap.appendChild(mount);
+        wrap.appendChild(h_resizer); wrap.appendChild(terminal_panel);
+        cont.appendChild(wrap);
         document.getElementById('selector-lenguaje').addEventListener('change', e => {
             nota_actual.pestanas[idx_pestana].lenguaje = e.target.value;
             reconfigurar_lenguaje(p.tipo, e.target.value); programar_guardado();
         });
+        document.getElementById('btn-ejecutar').addEventListener('click', ejecutar_codigo);
+        document.getElementById('btn-limpiar-terminal').addEventListener('click', () => {
+            const tc = document.getElementById('terminal-contenido');
+            const te = document.getElementById('terminal-exitcode');
+            if (tc) tc.innerHTML = '<span class="terminal-hint">Terminal limpiada.</span>';
+            if (te) te.textContent = '';
+        });
+        hacer_resizable_v(h_resizer, mount, terminal_panel);
+
     } else {
         const wrap = el('div', 'editor-wrapper', 'width:100%;height:100%;');
         mount = el('div', '', 'height:100%;'); wrap.appendChild(mount); cont.appendChild(wrap);
@@ -515,11 +580,9 @@ function construir_layout(i) {
     mount.appendChild(vista_editor.dom);
     cargar_en_editor(p);
 
-    // Garantizar que bloqueando se libera (defensa extra)
     setTimeout(() => { bloqueando = false; }, 50);
 
     if ((p.tipo === 'diagrama' || p.tipo === 'sql') && p.contenido.trim()) renderizar_preview(p.contenido);
-    if (p.tipo === 'nota') renderizar_markdown(p.contenido || '');
     vista_editor.focus();
 }
 
@@ -711,17 +774,124 @@ function aplicar_formato(action) {
     }
 }
 
-// Atajos de teclado Ctrl+B / Ctrl+I dentro del editor
+// ================================================================
+// Toolbar WYSIWYG (contenteditable, estilo Google Docs)
+// ================================================================
+function crear_toolbar_wysiwyg() {
+    const BTN_STYLE = 'display:inline-flex;align-items:center;justify-content:center;height:26px;min-width:26px;padding:0 6px;background:transparent;border:1px solid transparent;color:var(--text-dim);border-radius:4px;font-size:13px;cursor:pointer;white-space:nowrap;flex-shrink:0;font-family:inherit;transition:background .1s;';
+    const tb = el('div', 'toolbar-formato');
+    tb.style.cssText = 'display:flex !important;flex-wrap:nowrap !important;flex-direction:row !important;align-items:center;gap:2px;padding:0 12px;height:38px;min-height:38px;background:var(--bg-panel);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto;overflow-y:hidden;width:100%;box-sizing:border-box;';
+
+    // Dropdown de encabezados
+    const HEADINGS = [
+        { tag: 'div', etiqueta: '¶',  nombre: 'Cuerpo',        peso: '400', size: '13px' },
+        { tag: 'h1',  etiqueta: 'H1', nombre: 'Título',         peso: '800', size: '17px' },
+        { tag: 'h2',  etiqueta: 'H2', nombre: 'Subtítulo',      peso: '700', size: '15px' },
+        { tag: 'h3',  etiqueta: 'H3', nombre: 'Encabezado',     peso: '700', size: '14px' },
+        { tag: 'h4',  etiqueta: 'H4', nombre: 'Subencabezado',  peso: '600', size: '13px' },
+        { tag: 'h5',  etiqueta: 'H5', nombre: 'Sección',        peso: '600', size: '12px' },
+        { tag: 'h6',  etiqueta: 'H6', nombre: 'Subsección',     peso: '500', size: '12px' },
+    ];
+    const ddWrap = el('div', 'toolbar-dropdown-wrap');
+    ddWrap.style.cssText = 'position:relative;flex-shrink:0;display:inline-flex;';
+    const ddBtn = el('button', 'toolbar-dropdown-btn');
+    ddBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;background:var(--bg-surface);border:1px solid var(--border-light);color:var(--text);border-radius:4px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;';
+    ddBtn.innerHTML = '<span id="wys-heading-label">¶</span><span class="dropdown-arrow">▾</span>';
+    ddBtn.title = 'Formato de párrafo';
+    const ddMenu = el('div', 'toolbar-dropdown-menu hidden'); ddMenu.id = 'wys-heading-menu';
+    HEADINGS.forEach(({ tag, etiqueta, nombre, peso, size }) => {
+        const item = el('button', 'toolbar-dropdown-item');
+        item.innerHTML = `<span class="di-tag" style="font-weight:${peso};font-size:${size}">${etiqueta}</span><span class="di-nombre">${nombre}</span>`;
+        item.addEventListener('mousedown', e => {
+            e.preventDefault();
+            aplicar_formato_wysiwyg(tag === 'div' ? 'p' : tag);
+            document.getElementById('wys-heading-label').textContent = etiqueta;
+            ddMenu.classList.add('hidden');
+        });
+        ddMenu.appendChild(item);
+    });
+    ddBtn.addEventListener('mousedown', e => { e.preventDefault(); ddMenu.classList.toggle('hidden'); });
+    document.addEventListener('mousedown', e => { if (!ddWrap.contains(e.target)) ddMenu?.classList.add('hidden'); });
+    ddWrap.appendChild(ddBtn); ddWrap.appendChild(ddMenu); tb.appendChild(ddWrap);
+
+    const sep1 = el('div', 'toolbar-sep'); sep1.style.cssText = 'width:1px;height:18px;background:var(--border-light);margin:0 5px;flex-shrink:0;opacity:.6;'; tb.appendChild(sep1);
+
+    const BTNS = [
+        { action: 'bold',   html: '<b>N</b>',   title: 'Negrilla (Ctrl+B)' },
+        { action: 'italic', html: '<i>K</i>',    title: 'Cursiva (Ctrl+I)' },
+        { action: 'strike', html: '<s>S</s>',    title: 'Tachado' },
+        { action: 'code',   html: '<span style="font-family:var(--mono);font-size:11px">&lt;/&gt;</span>', title: 'Código inline' },
+    ];
+    const g1 = el('div', 'toolbar-grupo'); g1.style.cssText = 'display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;';
+    BTNS.forEach(({ action, html, title }) => {
+        const btn = el('button', 'btn-formato'); btn.style.cssText = BTN_STYLE;
+        btn.innerHTML = html; btn.title = title;
+        btn.addEventListener('mousedown', e => { e.preventDefault(); aplicar_formato_wysiwyg(action); });
+        btn.addEventListener('mouseenter', () => { btn.style.background='var(--bg-hover)'; btn.style.color='var(--text)'; });
+        btn.addEventListener('mouseleave', () => { btn.style.background='transparent'; btn.style.color='var(--text-dim)'; });
+        g1.appendChild(btn);
+    });
+    tb.appendChild(g1);
+
+    const sep2 = el('div', 'toolbar-sep'); sep2.style.cssText = 'width:1px;height:18px;background:var(--border-light);margin:0 5px;flex-shrink:0;opacity:.6;'; tb.appendChild(sep2);
+
+    const EXTRAS = [
+        { action: 'ul',    html: '&#8226;&#8801;', title: 'Lista de viñetas' },
+        { action: 'ol',    html: '1&#8801;',        title: 'Lista numerada' },
+        { action: 'quote', html: '&#10077;',        title: 'Cita' },
+        { action: 'hr',    html: '&#8213;',         title: 'Separador' },
+    ];
+    const g2 = el('div', 'toolbar-grupo'); g2.style.cssText = 'display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;';
+    EXTRAS.forEach(({ action, html, title }) => {
+        const btn = el('button', 'btn-formato'); btn.style.cssText = BTN_STYLE;
+        btn.innerHTML = html; btn.title = title;
+        btn.addEventListener('mousedown', e => { e.preventDefault(); aplicar_formato_wysiwyg(action); });
+        btn.addEventListener('mouseenter', () => { btn.style.background='var(--bg-hover)'; btn.style.color='var(--text)'; });
+        btn.addEventListener('mouseleave', () => { btn.style.background='transparent'; btn.style.color='var(--text-dim)'; });
+        g2.appendChild(btn);
+    });
+    tb.appendChild(g2);
+    return tb;
+}
+
+function aplicar_formato_wysiwyg(action) {
+    if (!wysiwyg_editor) return;
+    wysiwyg_editor.focus();
+    try {
+        switch (action) {
+            case 'bold':   document.execCommand('bold');          break;
+            case 'italic': document.execCommand('italic');        break;
+            case 'strike': document.execCommand('strikeThrough'); break;
+            case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+                document.execCommand('formatBlock', false, `<${action}>`); break;
+            case 'p': case 'cuerpo':
+                document.execCommand('formatBlock', false, '<p>'); break;
+            case 'ul':    document.execCommand('insertUnorderedList');           break;
+            case 'ol':    document.execCommand('insertOrderedList');             break;
+            case 'quote': document.execCommand('formatBlock', false, '<blockquote>'); break;
+            case 'hr':    document.execCommand('insertHorizontalRule');          break;
+            case 'code': {
+                const sel = window.getSelection();
+                const txt = (sel && !sel.isCollapsed) ? sel.toString() : 'código';
+                document.execCommand('insertHTML', false, `<code>${escapar(txt)}</code>`);
+                break;
+            }
+        }
+    } catch (e) { console.warn('execCommand:', e); }
+    if (nota_actual && idx_pestana >= 0 && wysiwyg_editor) {
+        nota_actual.pestanas[idx_pestana].contenido = wysiwyg_editor.innerHTML;
+        programar_guardado();
+    }
+}
+
+// ================================================================
+// Atajos de teclado Ctrl+B / Ctrl+I (solo para no-nota)
+// ================================================================
 document.addEventListener('keydown', e => {
+    const pestana = nota_actual?.pestanas[idx_pestana];
+    // En WYSIWYG el navegador maneja Ctrl+B/I nativo — no interferir
+    if (pestana?.tipo === 'nota') return;
     if (!vista_editor) return;
-    if ((e.ctrlKey || e.metaKey) && e.key === 'b') {
-        const pestana = nota_actual?.pestanas[idx_pestana];
-        if (pestana?.tipo === 'nota') { e.preventDefault(); aplicar_formato('bold'); }
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'i') {
-        const pestana = nota_actual?.pestanas[idx_pestana];
-        if (pestana?.tipo === 'nota') { e.preventDefault(); aplicar_formato('italic'); }
-    }
 });
 
 // ================================================================
@@ -768,6 +938,82 @@ function hacer_resizable(resizer, panel_izq, panel_der) {
         document.body.style.pointerEvents = '';
         resizer.style.pointerEvents     = '';
     });
+}
+
+// ================================================================
+// Divisor vertical arrastrable (editor arriba / terminal abajo)
+// ================================================================
+function hacer_resizable_v(resizer, panel_arr, panel_ab) {
+    let resizing = false, start_y = 0, start_h = 0;
+    resizer.addEventListener('mousedown', e => {
+        e.preventDefault(); e.stopPropagation();
+        resizing = true; start_y = e.clientY;
+        start_h = panel_arr.getBoundingClientRect().height;
+        resizer.classList.add('arrastrando');
+        document.body.style.cursor = 'row-resize';
+        document.body.style.userSelect = 'none';
+        document.body.style.pointerEvents = 'none';
+        resizer.style.pointerEvents = 'auto';
+    });
+    window.addEventListener('mousemove', e => {
+        if (!resizing) return;
+        const dy    = e.clientY - start_y;
+        const padre = panel_arr.parentElement;
+        const total = padre.getBoundingClientRect().height - resizer.offsetHeight;
+        const nva_h = Math.max(80, Math.min(total - 100, start_h + dy));
+        panel_arr.style.flex = 'none'; panel_arr.style.height = nva_h + 'px';
+        panel_ab.style.flex = '1';    panel_ab.style.height  = 'auto';
+    });
+    window.addEventListener('mouseup', () => {
+        if (!resizing) return;
+        resizing = false; resizer.classList.remove('arrastrando');
+        document.body.style.cursor = ''; document.body.style.userSelect = '';
+        document.body.style.pointerEvents = ''; resizer.style.pointerEvents = '';
+    });
+}
+
+// ================================================================
+// Ejecución de código Python
+// ================================================================
+async function ejecutar_codigo() {
+    if (!nota_actual || idx_pestana < 0 || !vista_editor) return;
+    const p      = nota_actual.pestanas[idx_pestana];
+    const codigo = vista_editor.state.doc.toString();
+    const tc     = document.getElementById('terminal-contenido');
+    const te     = document.getElementById('terminal-exitcode');
+    const btn    = document.getElementById('btn-ejecutar');
+    if (!tc) return;
+
+    if (btn) btn.disabled = true;
+    tc.innerHTML = '<span class="terminal-running">⚙ Ejecutando…</span>';
+    if (te) te.textContent = '';
+
+    try {
+        const r = await api('POST', '/ejecutar', { codigo, lenguaje: p.lenguaje || 'python' });
+        tc.textContent = '';
+        if (r.stdout) {
+            const s = document.createElement('span'); s.className = 'terminal-stdout';
+            s.textContent = r.stdout; tc.appendChild(s);
+        }
+        if (r.stderr) {
+            const s = document.createElement('span'); s.className = 'terminal-stderr';
+            s.textContent = r.stderr; tc.appendChild(s);
+        }
+        if (!r.stdout && !r.stderr) {
+            tc.innerHTML = '<span class="terminal-hint">Sin salida.</span>';
+        }
+        if (te) {
+            te.textContent = `exit: ${r.returncode}`;
+            te.style.color = r.returncode === 0 ? 'var(--success)' : 'var(--danger)';
+        }
+        tc.scrollTop = tc.scrollHeight;
+    } catch (e) {
+        tc.textContent = '';
+        const s = document.createElement('span'); s.className = 'terminal-stderr';
+        s.textContent = 'Error: ' + e.message; tc.appendChild(s);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
 }
 
 // ================================================================
@@ -950,7 +1196,14 @@ function renderizar_markdown(contenido) {
 // ================================================================
 function contexto_actual() {
     if (!nota_actual || idx_pestana < 0) return { texto: '', tipo: 'texto', lenguaje: null };
-    const p   = nota_actual.pestanas[idx_pestana];
+    const p = nota_actual.pestanas[idx_pestana];
+    if (p.tipo === 'nota' && wysiwyg_editor) {
+        const sel = window.getSelection()?.toString() || '';
+        const tmp = document.createElement('div');
+        tmp.innerHTML = wysiwyg_editor.innerHTML;
+        const texto_plano = tmp.textContent || tmp.innerText || '';
+        return { texto: sel || texto_plano, tipo: p.tipo, lenguaje: null };
+    }
     const sel = vista_editor ? vista_editor.state.sliceDoc(vista_editor.state.selection.main.from, vista_editor.state.selection.main.to) : '';
     return { texto: sel || (vista_editor?.state.doc.toString() ?? ''), tipo: p.tipo, lenguaje: p.lenguaje };
 }
@@ -1241,9 +1494,7 @@ function registrar_eventos() {
     // Guardar antes de cerrar/recargar (fetch con keepalive para que complete tras el unload)
     window.addEventListener('beforeunload', () => {
         if (!nota_actual || !token) return;
-        if (idx_pestana >= 0 && vista_editor) {
-            nota_actual.pestanas[idx_pestana].contenido = vista_editor.state.doc.toString();
-        }
+        guardar_contenido_editor_activo();
         fetch(`/notas/${nota_actual.id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },

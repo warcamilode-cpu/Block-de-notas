@@ -8,9 +8,14 @@ from datetime import datetime, timedelta
 import uuid
 import json
 import os
+import subprocess
+import sys
+import re
 from dotenv import load_dotenv
 from google import genai
 import anthropic as anthropic_sdk
+
+_ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 BASE_DIR = Path(__file__).parent
 load_dotenv(BASE_DIR / '.env', override=True)
@@ -88,6 +93,10 @@ class MensajeChat(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[dict]
+
+class EjecutarRequest(BaseModel):
+    codigo: str
+    lenguaje: str = "python"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -295,6 +304,32 @@ async def autocompletar_ia(datos: AutocompletarIA, token: str = Depends(verifica
         f"Texto antes del cursor:\n{texto_antes}"
     )
     return {"sugerencia": gemini_generar(prompt).strip()}
+
+# ── Ejecución de código ───────────────────────────────────────────────────────
+
+@app.post("/ejecutar")
+async def ejecutar_codigo(datos: EjecutarRequest, token: str = Depends(verificar_token)):
+    if datos.lenguaje not in ("python",):
+        raise HTTPException(status_code=400, detail="Solo Python está soportado por ahora")
+    try:
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TERM": "dumb", "NO_COLOR": "1"}
+        result = subprocess.run(
+            [sys.executable, "-c", datos.codigo],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            cwd=str(BASE_DIR),
+            env=env,
+        )
+        return {
+            "stdout":     _ansi_escape.sub("", result.stdout),
+            "stderr":     _ansi_escape.sub("", result.stderr),
+            "returncode": result.returncode,
+        }
+    except subprocess.TimeoutExpired:
+        return {"stdout": "", "stderr": "⏱ Tiempo de ejecución excedido (límite: 15 s)", "returncode": -1}
+    except Exception as e:
+        return {"stdout": "", "stderr": str(e), "returncode": -1}
 
 # ── Agente Claude (Tool Use) ──────────────────────────────────────────────────
 
